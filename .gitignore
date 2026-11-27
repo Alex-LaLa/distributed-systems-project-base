@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# Java
+*.class
+target/
+
+# JavaScript
+node_modules/
+dist/
+coverage/
+
+# .NET
+bin/
+obj/
+*.user
+*.suo
+
+# Go
+/vendor/
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
