@@ -1,93 +1,81 @@
-# Proyecto integrador — Sistemas Distribuidos
+# Proyecto: UniEventos — Cupos limitados y reservaciones concurrentes (Escenario 08)
 
-Esta base contiene las instrucciones, escenarios asignados, plantillas y entornos de desarrollo para el proyecto integrador del curso. **No contiene una solución de referencia.** Cada alumno trabajará en su propio fork y resolverá solamente el escenario que le corresponde.
+## Problema que resolveré
+**UniEventos** organiza eventos académicos con aforo fijo y reducido. Durante la apertura de registros, múltiples usuarios consultan disponibilidad e intentan reservar lugares simultáneamente. En un entorno con múltiples instancias de atención (*workers* HTTP detrás de un balanceador), una lectura previa de disponibilidad puede quedar obsoleta milisegundos después (*condición TOCTOU*), provocando **sobreventa (*overselling*)** si no existe coordinación atómica o **doble reserva** cuando un cliente reintenta una petición tras perder la respuesta por un *timeout* de red.
 
-## Cómo empezar
+Este prototipo en **Java 21** resuelve el problema garantizando:
+1. **Invariante estricto de aforo:** El total de reservas confirmadas jamás supera el cupo declarado, incluso bajo ráfagas concurrentes superiores al aforo.
+2. **Idempotencia ante fallos de red:** Un reintento con el mismo `Idempotency-Key` (`request_id`) tras una pérdida de respuesta devuelve la confirmación original sin volver a descontar cupo.
+3. **Observabilidad:** Cada respuesta expone qué nodo procesó originalmente la reserva (`nodo_procesador`) y qué nodo atendió la consulta o reintento (`nodo_respuesta`).
 
-1. En GitHub, crea tu propio **fork** de [`jrenewhite/distributed-systems-project-base`](https://github.com/jrenewhite/distributed-systems-project-base). No trabajes directamente en el repositorio fuente.
-2. Clona tu fork y abre esa carpeta en VS Code.
-3. Elige un solo Dev Container de la tabla siguiente. En VS Code ejecuta **Dev Containers: Reopen in Container** y selecciona el entorno de tu lenguaje. También puedes iniciarlo con la instrucción de terminal indicada.
-4. Trabaja en tu fork, registra decisiones y evidencia con las plantillas y conserva instrucciones que permitan reproducir tu solución.
+## Por qué distribuir
+- **Alternativa centralizada razonable:** Un único proceso Java con exclusión mutua en memoria local (`synchronized` / `AtomicInteger`). Aunque evita latencia de red interna, introduce un **punto único de fallo (SPOF)**: si el proceso cae o se reinicia, todo el servicio queda indisponible y se pierde el estado en memoria.
+- **Solución distribuida implementada:** Se despliegan **3 nodos Java 21 independientes (*stateless*)** detrás de un balanceador **Nginx**, coordinados mediante **Redis** con scripts **Lua atómicos** y persistencia AOF (`--appendonly yes`).
+  - **Qué gana:** Alta disponibilidad parcial ante caída de nodos de aplicación (si cae 1 nodo, los otros 2 continúan operando sin sobreventa) y escalabilidad horizontal de la capa HTTP.
+  - **Qué pierde:** Agrega latencia de red por salto (`Gateway -> Nodo Java -> Redis`) y convierte a Redis en el punto de serialización atómica para las escrituras de cupo.
 
-No se crean cinco repositorios de proyectos por escenario: hay una sola base y cada alumno crea su propio fork.
+## Cómo ejecutar
 
-## Entornos disponibles
+### Requisitos
+- Docker Engine / Docker Desktop con Docker Compose v2
+- Dev Container `java` (OpenJDK 21 + Maven 3.10.2) o JDK 21 local
 
-Cada Dev Container tiene su propio runtime y Dockerfile. Se construye e inicia únicamente el entorno seleccionado; los otros cuatro no se levantan.
-
-| Lenguaje | Entorno | Versiones base | Inicio desde la raíz del repositorio |
-| --- | --- | --- | --- |
-| Python | `python` | Python 3.12 | `devcontainer up --workspace-folder . --config .devcontainer/python/devcontainer.json` |
-| Java | `java` | JDK 21, Maven 3.10.2 | `devcontainer up --workspace-folder . --config .devcontainer/java/devcontainer.json` |
-| JavaScript | `javascript` | Node.js 26 LTS, npm incluido | `devcontainer up --workspace-folder . --config .devcontainer/javascript/devcontainer.json` |
-| C# | `csharp` | .NET SDK 10 LTS | `devcontainer up --workspace-folder . --config .devcontainer/csharp/devcontainer.json` |
-| Go | `go` | Go 1.27.4 | `devcontainer up --workspace-folder . --config .devcontainer/go/devcontainer.json` |
-
-Se necesita Docker Engine/Desktop y VS Code con la extensión Dev Containers, o bien Docker y Dev Container CLI para usar los comandos. El contenedor de desarrollo incluye el runtime elegido, Git, Make, `curl`, `jq`, utilidades DNS, `protoc`, `grpcurl` y Docker CLI con Compose v2. Docker Compose servirá para levantar procesos, proxies, colas, workers u otros servicios que requiera la arquitectura que diseñes; no se inicia ninguna arquitectura de ejemplo automáticamente.
-
-Las bibliotecas y generadores específicos del proyecto se agregan con el administrador del lenguaje elegido (pip, Maven, npm, NuGet o módulos Go). El JDK proporciona Java RMI. COM/DCOM, CORBA/IDL, LVS, Beowulf, GridEngine y Slurm se estudian como tecnologías históricas o comparativas y no se requieren como SDKs dentro de los cinco entornos.
-
-Para comprobar herramientas desde un Dev Container ya iniciado:
-
+### 1. Levantar la arquitectura distribuida (5 contenedores)
 ```bash
-./scripts/check-tooling.sh python
-./scripts/smoke-network.sh
+docker compose up -d --build
+```
+Esto inicia `unieventos-gateway` (Nginx en puerto `8080`), 3 réplicas de la API (`unieventos-node-1`, `unieventos-node-2`, `unieventos-node-3`) y `unieventos-redis`.
+
+### 2. Operaciones manuales de prueba (`curl`)
+```bash
+# Consultar disponibilidad actual
+curl -s http://localhost:8080/api/v1/disponibilidad | jq
+
+# Reiniciar evento con aforo de 10 lugares
+curl -s -X POST "http://localhost:8080/api/v1/admin/reset?aforo=10" | jq
+
+# Crear una reserva con llave de idempotencia
+curl -s -X POST http://localhost:8080/api/v1/reservas \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: req-demo-001" \
+  -d '{"participante_id":"usr-101"}' | jq
+
+# Repetir la misma solicitud (devuelve HTTP 200 con idempotencia_replay=true sin descontar cupo)
+curl -s -X POST http://localhost:8080/api/v1/reservas \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: req-demo-001" \
+  -d '{"participante_id":"usr-101"}' | jq
 ```
 
-Cambia `python` por `java`, `javascript`, `csharp` o `go` según el entorno que levantaste. La prueba de red usa una red Compose local temporal y se limpia al terminar.
+### 3. Ejecutar experimentos reproducibles (concurrencia, timeout, fallo y comparación sin coordinación)
+```bash
+./scripts/run-experiments.sh
+```
+*(Nota: Si ejecutas el cliente desde fuera del Dev Container, usa `TARGET_URL=http://localhost:8080`).*
 
-## Asignaciones y escenarios
+### 4. Limpiar entorno
+```bash
+docker compose down -v
+```
 
-Las iniciales identifican la elección indicada para cada estudiante. La base contiene cinco escenarios elegidos; cada fork conserva este índice, pero cada alumno debe desarrollar solo el escenario asignado a sus iniciales.
+## Evidencia
+Los resultados completos se registran en [`experiments/experiment-log.csv`](experiments/experiment-log.csv):
 
-| Iniciales | Escenario |
-| --- | --- |
-| CCH | [TaskHive](scenarios/escenario-10-taskhive.pdf) |
-| DDJNE | [Webflix](scenarios/escenario-09-webflix.pdf) |
-| AEFG | [UniEventos](scenarios/escenario-08-unieventos.pdf) |
-| JERG | [CaféNube](scenarios/escenario-02-cafenube.pdf) |
-| JALC | [LabTrack](scenarios/escenario-06-labtrack.pdf) |
+| Experimento | Configuración | Solicitudes (Aforo=15) | Confirmadas (`201`) | Rechazadas (`409`) | Errores | Latencia Prom. | Throughput | Conclusión |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **1. Normal distribuido** | 3 nodos Java + Redis Lua | 60 | **15** | 45 | 0 | 57.4 ms | 689.7 req/s | Cumple invariante (`15 == 15`); reparto exacto (20 req/nodo). |
+| **2. Pérdida de respuesta** | Timeout 800ms + reintento | 1 (x2 intentos) | **1** (`RES-0001`) | 0 | 1 timeout | — | — | Procesada en `node-2`, reintentada en `node-3` (`idempotencia_replay: true`); aforo bajó de 5 a 4 una sola vez. |
+| **3. Fallo controlado** | `node-1` detenido en caliente | 60 | **15** | 25 | 20 | 1701.1 ms | 11.9 req/s | Degradación de latencia por *timeouts* hacia el nodo caído, pero **0 sobreventa** y continuidad vía `node-2` y `node-3`. |
+| **4. Sin coordinación** | 3 nodos con RAM local aislada | 60 | **45** | 15 | 0 | 178.5 ms | 229.9 req/s | **Falla de consistencia:** cada nodo confirmó 15 lugares (sobreventa del 300%). |
 
-### CCH — TaskHive: asignación y seguimiento de trabajos
+## Límites y tradeoffs
+- **Punto único de estado:** Aunque la capa de aplicación es redundante (3 nodos), Redis actúa como instancia única de coordinación; en producción requeriría Redis Sentinel o Redis Cluster para tolerancia a fallos en almacenamiento.
+- **Descubrimiento estático en Nginx:** Al detener abruptamente `unieventos-node-1` sin desregistrarlo previamente, Nginx experimenta una penalización temporal de *timeout* en las peticiones enrutadas a ese contenedor antes de marcarlo como inactivo (`fail_timeout`).
+- **Alcance acotado:** Conforme a las restricciones del escenario, no se incluyen pasarelas de pago, selección de asientos numerados, autenticación de usuarios ni datos personales reales.
 
-Diseña un prototipo que reciba tareas seguras de dos tipos, las distribuya entre al menos dos trabajadores y permita consultar el estado y resultado de cada tarea por su identidad. El problema central es saber qué trabajador atendió cada trabajo y qué ocurre si falla o se reintenta. Define cómo se distingue un reintento de una tarea nueva y cómo se evita ejecutar código arbitrario. Una comparación entre un trabajador único y varios trabajadores puede mostrar cuándo la distribución ayuda y qué costo agrega.
-
-### DDJNE — Webflix: procesamiento reproducible de archivos
-
-Diseña un proceso que tome un lote pequeño de archivos sintéticos, aplique una transformación determinista y reúna resultados identificables. Compara una ejecución centralizada con una ejecución en varios workers y mide el tiempo o capacidad con un procedimiento repetible. Considera qué sucede cuando se interrumpe un archivo y cómo se registran los trabajos incompletos. No uses material con copyright ni implementes una plataforma de streaming; no se requiere codificación real de video.
-
-### AEFG — UniEventos: cupo limitado con solicitudes concurrentes
-
-Simula un evento de aforo fijo y recibe solicitudes concurrentes de reservación. El problema es preservar el cupo disponible bajo concurrencia y responder con claridad si una solicitud queda confirmada o rechazada. Demuestra que las reservas confirmadas nunca superan el aforo y define el resultado de repetir la misma solicitud después de un timeout. No se requieren pagos, boletos ni datos personales reales.
-
-### JERG — CaféNube: pedidos repetidos durante un pico
-
-Simula un menú pequeño y una operación de recepción de pedidos con identificadores, además de una forma de consultar su estado. Genera un pico reproducible de solicitudes y reenvía deliberadamente una petición para estudiar cómo evitar que el mismo pedido se procese dos veces. Registra respuestas, tiempos y el efecto de una demora o interrupción. Pagos, inventario real y plataformas comerciales quedan fuera del alcance.
-
-### JALC — LabTrack: análisis asíncrono consultable
-
-Diseña un flujo que acepte un trabajo de análisis determinista sobre datos sintéticos, lo asigne a uno o más workers y permita consultar su estado y resultado sin mantener una petición abierta durante todo el procesamiento. Simula la caída de un worker y explica si el trabajo se reintenta, se recupera o queda fallido; identifica qué pasa al repetir una solicitud. No uses muestras biológicas, datos médicos ni información personal.
-
-## Requisitos comunes
-
-El proyecto debe demostrar una necesidad concreta de distribución y comparar la propuesta con una alternativa centralizada razonable. La solución debe incluir:
-
-- Al menos dos procesos o servicios independientes que se comuniquen por red.
-- Una operación remota observable con contrato, entradas, salidas y manejo de errores explicados.
-- Una propiedad distribuida pertinente al escenario: coordinación, mensajería, paralelismo, balanceo, escalabilidad o resiliencia. No es necesario implementar todas.
-- Al menos un fallo controlado, con evidencia de degradación, recuperación o límite observado.
-- Ejecución reproducible, pruebas, logs o métricas relevantes y una explicación de costos y tradeoffs.
-
-Puedes elegir cualquiera de los cinco lenguajes soportados. No es necesario implementar COM/DCOM, RMI, CORBA, LVS o HPC en tu solución; esos temas se estudian en las sesiones correspondientes. Las plantillas de [`templates/`](templates/) son guías vacías, no respuestas.
-
-## Estructura de tu fork
-
-Se recomienda mantener en la raíz un `README.md` con el problema, cómo ejecutar y probar la solución, y enlaces a:
-
-- `architecture.md`: diagrama y recorrido de una operación.
-- `decisions/`: decisiones técnicas y alternativa centralizada considerada.
-- `experiments/`: mediciones, configuraciones y observaciones.
-- `tests/`: comprobaciones reproducibles.
-- `AI_USAGE.md`: declaración breve del apoyo de IA, revisión y decisiones verificadas.
-
-Copia las plantillas que necesites desde [`templates/`](templates/) y adáptalas a tu caso. No hay una arquitectura, base de datos, cola, proxy o framework obligatorio. Las fechas, modalidad de entrega y rúbrica final se comunicarán por separado.
+## Documentación del proyecto
+- [Arquitectura y recorrido de operación remota](architecture.md)
+- [Registro de decisión técnica (ADR-001)](decisions/001-coordinacion-atomica-redis.md)
+- [Plan de pruebas y reproducibilidad](tests/test-plan.md)
+- [Bitácora de experimentos (CSV)](experiments/experiment-log.csv)
+- [Declaración de uso de IA](AI_USAGE.md)

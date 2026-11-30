@@ -1,0 +1,61 @@
+services:
+  redis:
+    image: redis:7.4-alpine
+    container_name: unieventos-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 5
+
+  api-node-1:
+    build: .
+    image: unieventos-api:latest
+    container_name: unieventos-node-1
+    environment:
+      NODE_ID: "node-1"
+      STORAGE_MODE: "${STORAGE_MODE:-redis}"
+      REDIS_HOST: "redis"
+      INITIAL_CAPACITY: "${INITIAL_CAPACITY:-15}"
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  api-node-2:
+    image: unieventos-api:latest
+    container_name: unieventos-node-2
+    environment:
+      NODE_ID: "node-2"
+      STORAGE_MODE: "${STORAGE_MODE:-redis}"
+      REDIS_HOST: "redis"
+      INITIAL_CAPACITY: "${INITIAL_CAPACITY:-15}"
+    depends_on:
+      redis:
+        condition: service_healthy
+      api-node-1:
+        condition: service_started
+
+  api-node-3:
+    image: unieventos-api:latest
+    container_name: unieventos-node-3
+    environment:
+      NODE_ID: "node-3"
+      STORAGE_MODE: "${STORAGE_MODE:-redis}"
+      REDIS_HOST: "redis"
+      INITIAL_CAPACITY: "${INITIAL_CAPACITY:-15}"
+    depends_on:
+      redis:
+        condition: service_healthy
+      api-node-1:
+        condition: service_started
+
+  gateway:
+    build: ./nginx
+    container_name: unieventos-gateway
+    ports:
+      - "8080:80"
+    depends_on:
+      - api-node-1
+      - api-node-2
+      - api-node-3

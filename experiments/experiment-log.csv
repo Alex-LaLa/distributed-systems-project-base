@@ -1,0 +1,4 @@
+run_id,fecha,configuracion,workers,solicitudes,exito,error,latencia_ms,throughput,observaciones
+run-4754,2026-11-30T07:23:04.755238136Z,distribuido-3-nodos-redis,3,60,60,0,57.4,689.7,"aforo=15 confirmadas=15 rechazadas=45 nodos={node-1=20; node-2=20; node-3=20}"
+run-8747,2026-11-30T07:23:18.747276515Z,fallo-nodo1-caido-2-activos,3,60,40,20,1701.1,11.9,"aforo=15 confirmadas=15 rechazadas=25 nodos={node-2=20; node-3=20}"
+run-3652,2026-11-30T07:23:33.652752021Z,sin-coordinacion-local-ram,3,60,60,0,178.5,229.9,"aforo=15 confirmadas=45 rechazadas=15 nodos={node-1=20; node-2=20; node-3=20}"
