@@ -1,4 +1,6 @@
-run_id,fecha,configuracion,workers,solicitudes,exito,error,latencia_ms,throughput,observaciones
-run-4754,2026-11-30T07:23:04.755238136Z,distribuido-3-nodos-redis,3,60,60,0,57.4,689.7,"aforo=15 confirmadas=15 rechazadas=45 nodos={node-1=20; node-2=20; node-3=20}"
-run-8747,2026-11-30T07:23:18.747276515Z,fallo-nodo1-caido-2-activos,3,60,40,20,1701.1,11.9,"aforo=15 confirmadas=15 rechazadas=25 nodos={node-2=20; node-3=20}"
-run-3652,2026-11-30T07:23:33.652752021Z,sin-coordinacion-local-ram,3,60,60,0,178.5,229.9,"aforo=15 confirmadas=45 rechazadas=15 nodos={node-1=20; node-2=20; node-3=20}"
+run_id,fecha,configuracion,workers,solicitudes,confirmadas_201,replays_200,rechazadas_409,errores_transporte,latencia_ms,throughput,observaciones
+run-5572,2026-12-09T09:10:35.572501370Z,distribuido-3-nodos-redis,3,60,15,0,45,0,88.7,438.0,"aforo=15 nodos={node-1=20; node-2=20; node-3=20}"
+run-859,2026-12-09T09:10:40.859843278Z,timeout-e-idempotencia,3,2,0,1,0,1,8.0,1.0,"reserva=RES-0001 nodo_orig=node-1 nodo_replay=node-2 cupo_final=4"
+run-6435,2026-12-09T09:10:46.435948153Z,reinicio-nodo-conserva-estado,3,4,3,1,0,0,136.0,1.0,"cupo_conservado=7 confirmadas=3 replay_ok=true"
+run-4484,2026-12-09T09:11:04.485047936Z,fallo-nodo1-caido-2-activos,3,60,15,0,45,0,54.7,714.3,"aforo=15 nodos={node-2=30; node-3=30}"
+run-1114,2026-12-09T09:11:21.115096322Z,sin-coordinacion-local-ram,3,60,45,0,15,0,161.9,240.0,"aforo=15 nodos={node-1=20; node-2=20; node-3=20}"

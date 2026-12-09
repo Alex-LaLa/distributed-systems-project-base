@@ -18,7 +18,16 @@ public class RedisReservationService implements ReservationService {
     private static final String KEY_CONFIRMADOS = "unieventos:total_confirmados";
     private static final String PREFIX_REQ = "unieventos:req:";
 
-    // Script Lua atómico: garantiza idempotencia + exclusión mutua sin condiciones de carrera
+    private static final String LUA_INIT_IF_ABSENT = """
+        if redis.call('EXISTS', KEYS[1]) == 0 then
+            redis.call('SET', KEYS[1], ARGV[1])
+            redis.call('SET', KEYS[2], ARGV[1])
+            redis.call('SET', KEYS[3], '0')
+            return 1
+        end
+        return 0
+        """;
+
     private static final String LUA_RESERVAR = """
         local existente = redis.call('GET', KEYS[2])
         if existente then
@@ -62,6 +71,17 @@ public class RedisReservationService implements ReservationService {
     }
 
     @Override
+    public void initSiNoExiste(int aforoInicial) {
+        try (Jedis jedis = pool.getResource()) {
+            jedis.eval(
+                LUA_INIT_IF_ABSENT,
+                List.of(KEY_AFORO_TOTAL, KEY_CUPO, KEY_CONFIRMADOS),
+                List.of(String.valueOf(aforoInicial))
+            );
+        }
+    }
+
+    @Override
     public void resetEvento(int aforoInicial) {
         try (Jedis jedis = pool.getResource()) {
             Set<String> keys = jedis.keys("unieventos:*");
@@ -98,7 +118,7 @@ public class RedisReservationService implements ReservationService {
             List<String> args = List.of(requestId, participanteId, nodeId, Instant.now().toString());
 
             List<String> evalResult = (List<String>) jedis.eval(LUA_RESERVAR, keys, args);
-            String origen = evalResult.get(0); // "NUEVA" o "DUPLICADA"
+            String origen = evalResult.get(0);
             String jsonPayload = evalResult.get(1);
 
             Map<String, Object> response = mapper.readValue(jsonPayload, new TypeReference<>() {});

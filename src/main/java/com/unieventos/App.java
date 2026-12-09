@@ -18,8 +18,7 @@ public class App {
                 ? new LocalReservationService()
                 : new RedisReservationService(redisHost, redisPort);
 
-        service.resetEvento(initialCapacity);
-
+        service.initSiNoExiste(initialCapacity);
         Javalin app = Javalin.create(config -> config.showJavalinBanner = false).start(port);
 
         app.before(ctx -> ctx.header("X-Node-Id", nodeId));
@@ -47,12 +46,15 @@ public class App {
         app.post("/api/v1/reservas", ctx -> {
             Map<String, Object> body = ctx.bodyAsClass(Map.class);
             String requestId = Optional.ofNullable(ctx.header("Idempotency-Key"))
-                    .orElseGet(() -> body.get("request_id") != null ? body.get("request_id").toString() : UUID.randomUUID().toString());
-            String participanteId = body.get("participante_id") != null ? body.get("participante_id").toString() : "anonimo";
+                    .orElseGet(() -> body.get("request_id") != null ? body.get("request_id").toString()
+                            : UUID.randomUUID().toString());
+            String participanteId = body.get("participante_id") != null ? body.get("participante_id").toString()
+                    : "anonimo";
 
             Map<String, Object> resultado = service.reservar(requestId, participanteId, nodeId);
 
-            // Fallo controlado: simula pérdida de respuesta (timeout) DESPUÉS de comprometer el estado
+            // Fallo controlado: simula pérdida de respuesta (timeout) DESPUÉS de
+            // comprometer el estado
             if ("true".equalsIgnoreCase(ctx.header("X-Simulate-Response-Loss"))) {
                 Thread.sleep(4000);
             }

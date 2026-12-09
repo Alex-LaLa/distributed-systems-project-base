@@ -3,6 +3,8 @@ services:
     image: redis:7.4-alpine
     container_name: unieventos-redis
     command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 3s
@@ -59,3 +61,6 @@ services:
       - api-node-1
       - api-node-2
       - api-node-3
+
+volumes:
+  redis-data:

@@ -11,6 +11,13 @@ public class LocalReservationService implements ReservationService {
     private final AtomicInteger totalConfirmados = new AtomicInteger(0);
     private final Map<String, Map<String, Object>> historial = new ConcurrentHashMap<>();
 
+@Override
+    public synchronized void initSiNoExiste(int aforoInicial) {
+        if (this.aforoTotal.get() == 0) {
+            resetEvento(aforoInicial);
+        }
+    }
+    
     @Override
     public synchronized void resetEvento(int aforoInicial) {
         historial.clear();

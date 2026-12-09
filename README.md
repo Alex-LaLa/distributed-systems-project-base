@@ -6,32 +6,29 @@
 Este prototipo en **Java 21** resuelve el problema garantizando:
 1. **Invariante estricto de aforo:** El total de reservas confirmadas jamás supera el cupo declarado, incluso bajo ráfagas concurrentes superiores al aforo.
 2. **Idempotencia ante fallos de red:** Un reintento con el mismo `Idempotency-Key` (`request_id`) tras una pérdida de respuesta devuelve la confirmación original sin volver a descontar cupo.
-3. **Observabilidad:** Cada respuesta expone qué nodo procesó originalmente la reserva (`nodo_procesador`) y qué nodo atendió la consulta o reintento (`nodo_respuesta`).
+3. **Conservación de estado ante reinicios:** Los nodos de aplicación son *stateless* e inicializan el evento de forma condicional (`initSiNoExiste` vía script Lua), por lo que reiniciar un contenedor no borra reservas previas.
+4. **Observabilidad:** Cada respuesta expone qué nodo procesó originalmente la reserva (`nodo_procesador`) y qué nodo atendió la consulta o reintento (`nodo_respuesta`).
 
 ## Por qué distribuir
 - **Alternativa centralizada razonable:** Un único proceso Java con exclusión mutua en memoria local (`synchronized` / `AtomicInteger`). Aunque evita latencia de red interna, introduce un **punto único de fallo (SPOF)**: si el proceso cae o se reinicia, todo el servicio queda indisponible y se pierde el estado en memoria.
-- **Solución distribuida implementada:** Se despliegan **3 nodos Java 21 independientes (*stateless*)** detrás de un balanceador **Nginx**, coordinados mediante **Redis** con scripts **Lua atómicos** y persistencia AOF (`--appendonly yes`).
-  - **Qué gana:** Alta disponibilidad parcial ante caída de nodos de aplicación (si cae 1 nodo, los otros 2 continúan operando sin sobreventa) y escalabilidad horizontal de la capa HTTP.
+- **Solución distribuida implementada:** Se despliegan **3 nodos Java 21 independientes (*stateless*)** detrás de un balanceador **Nginx**, coordinados mediante **Redis** con scripts **Lua atómicos**, persistencia AOF (`--appendonly yes`) y volumen Docker (`redis-data:/data`).
+  - **Qué gana:** Alta disponibilidad parcial ante caída o reinicio de nodos de aplicación (si cae o se reinicia 1 nodo, los demás continúan operando sin sobreventa ni pérdida de reservas) y escalabilidad horizontal de la capa HTTP.
   - **Qué pierde:** Agrega latencia de red por salto (`Gateway -> Nodo Java -> Redis`) y convierte a Redis en el punto de serialización atómica para las escrituras de cupo.
 
 ## Cómo ejecutar
 
-### Requisitos
-- Docker Engine / Docker Desktop con Docker Compose v2
-- Dev Container `java` (OpenJDK 21 + Maven 3.10.2) o JDK 21 local
-
-### 1. Levantar la arquitectura distribuida (5 contenedores)
+### 1. Levantar la arquitectura distribuida (5 contenedores + volumen persistente)
 ```bash
 docker compose up -d --build
 ```
-Esto inicia `unieventos-gateway` (Nginx en puerto `8080`), 3 réplicas de la API (`unieventos-node-1`, `unieventos-node-2`, `unieventos-node-3`) y `unieventos-redis`.
+Inicia `unieventos-gateway` (Nginx en puerto `8080`), 3 réplicas de la API (`unieventos-node-1`, `unieventos-node-2`, `unieventos-node-3`) y `unieventos-redis` respaldado por el volumen `redis-data`.
 
 ### 2. Operaciones manuales de prueba (`curl`)
 ```bash
 # Consultar disponibilidad actual
 curl -s http://localhost:8080/api/v1/disponibilidad | jq
 
-# Reiniciar evento con aforo de 10 lugares
+# Reiniciar evento explícitamente con aforo de 10 lugares
 curl -s -X POST "http://localhost:8080/api/v1/admin/reset?aforo=10" | jq
 
 # Crear una reserva con llave de idempotencia
@@ -47,34 +44,39 @@ curl -s -X POST http://localhost:8080/api/v1/reservas \
   -d '{"participante_id":"usr-101"}' | jq
 ```
 
-### 3. Ejecutar experimentos reproducibles (concurrencia, timeout, fallo y comparación sin coordinación)
+### 3. Ejecutar suite automatizada con verificaciones de invariantes
 ```bash
 ./scripts/run-experiments.sh
 ```
-*(Nota: Si ejecutas el cliente desde fuera del Dev Container, usa `TARGET_URL=http://localhost:8080`).*
+`LoadTester` ejecuta aserciones automáticas en cada escenario y falla con `AssertionError` (`exit code != 0`) si se viola el aforo o la idempotencia.
 
-### 4. Limpiar entorno
+### 4. Limpiar entorno (conservando o borrando volumen de datos)
 ```bash
+# Detener contenedores conservando volumen redis-data
+docker compose down
+
+# Detener contenedores y eliminar volumen persistente
 docker compose down -v
 ```
 
 ## Evidencia
-Los resultados completos se registran en [`experiments/experiment-log.csv`](experiments/experiment-log.csv):
+Los resultados completos con separación de códigos HTTP (`confirmadas_201`, `replays_200`, `rechazadas_409`) y `errores_transporte` se registran en [`experiments/experiment-log.csv`](experiments/experiment-log.csv):
 
-| Experimento | Configuración | Solicitudes (Aforo=15) | Confirmadas (`201`) | Rechazadas (`409`) | Errores | Latencia Prom. | Throughput | Conclusión |
+| Experimento | Configuración | Solicitudes | Confirmadas (`201`) | Replays (`200`) | Rechazadas (`409`) | Errores transp. | Latencia Prom. | Conclusión verificada |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| **1. Normal distribuido** | 3 nodos Java + Redis Lua | 60 | **15** | 45 | 0 | 57.4 ms | 689.7 req/s | Cumple invariante (`15 == 15`); reparto exacto (20 req/nodo). |
-| **2. Pérdida de respuesta** | Timeout 800ms + reintento | 1 (x2 intentos) | **1** (`RES-0001`) | 0 | 1 timeout | — | — | Procesada en `node-2`, reintentada en `node-3` (`idempotencia_replay: true`); aforo bajó de 5 a 4 una sola vez. |
-| **3. Fallo controlado** | `node-1` detenido en caliente | 60 | **15** | 25 | 20 | 1701.1 ms | 11.9 req/s | Degradación de latencia por *timeouts* hacia el nodo caído, pero **0 sobreventa** y continuidad vía `node-2` y `node-3`. |
-| **4. Sin coordinación** | 3 nodos con RAM local aislada | 60 | **45** | 15 | 0 | 178.5 ms | 229.9 req/s | **Falla de consistencia:** cada nodo confirmó 15 lugares (sobreventa del 300%). |
+| **1. Normal distribuido** (`run-5572`) | 3 nodos Java + Redis Lua (`aforo=15`) | 60 | **15** | 0 | 45 | 0 | 88.7 ms | Cumple invariante (`15 == 15`); reparto exacto (20 req/nodo). |
+| **2. Pérdida de respuesta** (`run-859`) | Timeout 800ms + reintento (`aforo=5`) | 2 | **0** *(1 comprometida)* | **1** | 0 | 1 | 8.0 ms *(replay)* | Procesada en `node-1` (`RES-0001`), reintentada en `node-2`; cupo pasó de 5 a 4 una sola vez. |
+| **3. Reinicio de nodo** (`run-6435`) | `docker restart unieventos-node-1` (`aforo=10`) | 4 | **3** | **1** | 0 | 0 | 136.0 ms | Tras reiniciar `node-1`, `cupo_disponible=7`, `confirmadas=3` y replay idempotente intactos. |
+| **4. Fallo controlado** (`run-4484`) | `node-1` detenido (`aforo=15`) | 60 | **15** | 0 | 45 | 0 | 54.7 ms | Continuidad total vía `node-2` (30) y `node-3` (30) con **0 sobreventa**. |
+| **5. Sin coordinación** (`run-1114`) | 3 nodos con RAM local aislada (`aforo=15`) | 60 | **45** | 0 | 15 | 0 | 161.9 ms | **Falla de consistencia:** cada nodo confirmó 15 lugares (sobreventa del 300%). |
 
-## Límites y tradeoffs
-- **Punto único de estado:** Aunque la capa de aplicación es redundante (3 nodos), Redis actúa como instancia única de coordinación; en producción requeriría Redis Sentinel o Redis Cluster para tolerancia a fallos en almacenamiento.
-- **Descubrimiento estático en Nginx:** Al detener abruptamente `unieventos-node-1` sin desregistrarlo previamente, Nginx experimenta una penalización temporal de *timeout* en las peticiones enrutadas a ese contenedor antes de marcarlo como inactivo (`fail_timeout`).
-- **Alcance acotado:** Conforme a las restricciones del escenario, no se incluyen pasarelas de pago, selección de asientos numerados, autenticación de usuarios ni datos personales reales.
+## Límites y alcance de la persistencia
+- **Nivel 1 — Reinicio o caída de nodos Java:** Totalmente tolerado. Los nodos usan `initSiNoExiste` al arrancar y delegan todo el estado a Redis; reiniciar un contenedor no altera las reservas ni las llaves de idempotencia.
+- **Nivel 2 — Reinicio o reemplazo del contenedor Redis:** Redis opera con `--appendonly yes` montado sobre el volumen nombrado `redis-data:/data` en `docker-compose.yml`, por lo que los datos sobreviven a `docker restart unieventos-redis` o `docker compose up -d --force-recreate redis`. Solo se eliminan mediante `POST /api/v1/admin/reset` o `docker compose down -v`.
+- **Nivel 3 — Instancia única de almacenamiento:** En este prototipo se despliega una sola instancia de Redis; en producción requeriría Redis Sentinel o Redis Cluster para tolerancia a fallos de nodo de datos sin ventana de indisponibilidad.
 
 ## Documentación del proyecto
-- [Arquitectura y recorrido de operación remota](architecture.md)
+- [Arquitectura, evolución del contrato y flujo de reservación](architecture.md)
 - [Registro de decisión técnica (ADR-001)](decisions/001-coordinacion-atomica-redis.md)
 - [Plan de pruebas y reproducibilidad](tests/test-plan.md)
 - [Bitácora de experimentos (CSV)](experiments/experiment-log.csv)
